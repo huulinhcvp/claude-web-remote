@@ -1,0 +1,6 @@
+# Caddy gets and renews the HTTPS certificate by itself. Point the domain at this server first.
+chat.example.com {
+	reverse_proxy 127.0.0.1:8888 {
+		flush_interval -1
+	}
+}

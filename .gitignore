@@ -1,0 +1,10 @@
+# Private to each server: never commit
+data/
+config.env
+.env
+*.log
+*.jsonl
+.claude/
+
+.venv/
+__pycache__/

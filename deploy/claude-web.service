@@ -1,0 +1,16 @@
+# systemd user service. Install: see DEPLOY.md, step 5. Replace %h/claude-web-remote if the repo is elsewhere.
+[Unit]
+Description=Claude Web (remote chat for Claude Code)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/claude-web-remote
+ExecStart=%h/claude-web-remote/ctl.sh run
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Restart=always
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
