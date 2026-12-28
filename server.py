@@ -10,6 +10,7 @@ for _k in list(os.environ):
         del os.environ[_k]
 
 from aiohttp import web
+import claude_agent_sdk
 from claude_agent_sdk import (
     AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, PermissionResultAllow,
     PermissionResultDeny, ResultMessage, StreamEvent, TaskNotificationMessage, TaskStartedMessage,
@@ -20,7 +21,8 @@ HERE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("CW_DATA", HERE / "data"))
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
 CLI = os.environ.get("CW_CLAUDE") or shutil.which("claude") or next(
-    (str(p) for p in [Path.home() / ".local/bin/claude"] if p.exists()), None)  # None: the SDK's bundled copy
+    (str(p) for p in [Path.home() / ".local/bin/claude", Path(claude_agent_sdk.__file__).parent / "_bundled/claude"]
+     if p.exists()), None)
 UPLOADS = DATA.resolve() / "uploads"
 MAX_FILE = 100 << 20
 MAX_IMAGE = 3_700_000  # the API accepts 5 MB of base64
@@ -444,6 +446,7 @@ class Live:
         self.last, self.stderr = time.time(), []
         self.stop, self.ready = asyncio.Event(), asyncio.get_running_loop().create_future()
         self.closed, self.tasks = False, set()
+        self.stale = False  # signed in with an account that is no longer current
         ids = {"resume": resume} if resume and not fork else {"session_id": sid}
         if fork:
             ids.update(resume=resume, fork_session=True)
@@ -468,6 +471,11 @@ class Live:
     def push(self):
         self.last = time.time()
         self.emit("state", self.state())
+        if self.stale and not self.working():
+            self.stop.set()  # the next message starts a process that uses the current account
+
+    def working(self):
+        return bool(self.busy or self.tasks or self.perms)
 
     async def run(self):
         try:
@@ -623,6 +631,7 @@ async def reaper(app):
     t = asyncio.create_task(loop())
     yield
     t.cancel()
+    await drop_login()
     await asyncio.gather(*(l.close() for l in list(LIVE.values())))
 
 
@@ -958,6 +967,154 @@ async def get_models(req):
     return web.json_response(await models())
 
 
+# ---------- Claude account ----------
+# Claude Code keeps one sign-in per user on this machine, shared by the terminal, IDE extensions and this app.
+LOGIN = None  # the sign-in in progress: {"id", "url", "proc", "at"}
+ACCOUNT_LOCK = asyncio.Lock()
+LOGIN_URL = re.compile(r"https://(?:claude\.ai|claude\.com|platform\.claude\.com|console\.anthropic\.com)/\S+")
+# These win over a stored sign-in, so changing accounts here would have no effect.
+OVERRIDES = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
+             "CLAUDE_CODE_USE_VERTEX")
+
+
+async def claude_auth(*args):
+    if not CLI:
+        raise err(400, "Không tìm thấy lệnh claude trên máy chủ")
+    # BROWSER: the link is for the person's own device, so nothing should open on the server.
+    return await asyncio.create_subprocess_exec(
+        CLI, "auth", *args, env={**os.environ, "BROWSER": "true"}, stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+
+
+async def finish(proc, secs):
+    try:
+        return (await asyncio.wait_for(proc.communicate(), secs))[0].decode(errors="replace")
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise err(400, "Claude Code không phản hồi, bạn thử lại sau") from None
+
+
+async def auth_status():
+    text = await finish(await claude_auth("status"), 30)
+    try:
+        return json.loads(text)
+    except ValueError:
+        log.warning("unreadable auth status")
+        raise err(400, "Không đọc được trạng thái đăng nhập của Claude Code") from None
+
+
+async def drop_login():
+    global LOGIN
+    old, LOGIN = LOGIN, None
+    if old and old["proc"].returncode is None:
+        old["proc"].kill()
+        await old["proc"].wait()
+
+
+async def account_changed():
+    """Processes keep the account they started with: end the idle ones now and the others once they finish."""
+    USAGE.update(at=0, data=None)
+    CATALOG["at"] = 0
+    for l in list(LIVE.values()):
+        l.stale = True
+        if not l.working():
+            await l.close()
+
+
+async def account(req):
+    d = await auth_status()
+    if LOGIN and (LOGIN["proc"].returncode is not None or time.time() - LOGIN["at"] > 900):
+        await drop_login()
+    return web.json_response({
+        "loggedIn": bool(d.get("loggedIn")), "method": d.get("authMethod"), "email": d.get("email"),
+        "org": d.get("orgName"), "plan": d.get("subscriptionType"),
+        "override": next((k for k in OVERRIDES if os.environ.get(k)), None),
+        "working": sum(l.working() for l in LIVE.values()), "elsewhere": len(external()),
+        "login": {"id": LOGIN["id"], "url": LOGIN["url"]} if LOGIN else None})
+
+
+async def account_login(req):
+    """Starts a sign-in and returns its link. The current account stays until a code is accepted."""
+    global LOGIN
+    async with ACCOUNT_LOCK:
+        await drop_login()
+        p, seen = await claude_auth("login"), ""
+        try:
+            end = time.time() + 30
+            while not (m := LOGIN_URL.search(seen)) or "\n" not in seen[m.start():]:
+                chunk = await asyncio.wait_for(p.stdout.read(4096), max(0.1, end - time.time()))
+                if not chunk:
+                    break
+                seen += chunk.decode(errors="replace")
+        except asyncio.TimeoutError:
+            m = None
+        if not m:
+            if p.returncode is None:
+                p.kill()
+            await p.wait()
+            log.warning("sign-in gave no link: %s", clip(seen, 500))
+            raise err(400, "Claude Code không đưa ra link đăng nhập. Hãy thử `claude update` trên máy chủ.")
+        LOGIN = {"id": secrets.token_hex(8), "url": m[0], "proc": p, "at": time.time()}
+        return web.json_response({"id": LOGIN["id"], "url": LOGIN["url"]})
+
+
+async def account_code(req):
+    d = await body(req)
+    code = d.get("code")
+    code = re.sub(r"\s+", "", code) if isinstance(code, str) else ""
+    if not code or len(code) > 4096 or not code.isprintable():
+        raise err(400, "Mã không hợp lệ", again=True)
+    async with ACCOUNT_LOCK:
+        if not LOGIN or LOGIN["id"] != d.get("id") or LOGIN["proc"].returncode is not None:
+            raise err(409, "Lượt đăng nhập này đã hết hạn, hãy lấy link mới")
+        p, seen = LOGIN["proc"], ""
+        p.stdin.write(code.encode() + b"\n")  # never logged
+        end = time.time() + 60
+        while time.time() < end:
+            try:
+                chunk = await asyncio.wait_for(p.stdout.read(4096), max(0.1, end - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if not chunk:
+                break
+            seen += chunk.decode(errors="replace")
+            if "full code" in seen:  # Claude Code keeps waiting for another try
+                raise err(400, "Mã chưa đủ. Hãy chép toàn bộ, gồm cả dấu # ở giữa.", again=True)
+            if "Couldn't log in" in seen:
+                break
+        try:
+            ok = await asyncio.wait_for(p.wait(), 5) == 0
+        except asyncio.TimeoutError:
+            ok = False
+        await drop_login()
+        if not ok or not (await auth_status()).get("loggedIn"):
+            log.warning("Claude sign-in failed")
+            raise err(400, "Claude không nhận mã này: mã sai, đã hết hạn hoặc đã dùng rồi. Hãy lấy link mới.")
+        log.info("Claude account changed")
+        await account_changed()
+    return web.json_response({"ok": True})
+
+
+async def account_cancel(req):
+    async with ACCOUNT_LOCK:
+        await drop_login()
+    return web.json_response({"ok": True})
+
+
+async def account_logout(req):
+    async with ACCOUNT_LOCK:
+        await drop_login()
+        p = await claude_auth("logout")
+        out = await finish(p, 60)
+        if p.returncode:
+            log.warning("Claude sign-out failed: %s", clip(out, 500))
+            raise err(400, "Claude Code không đăng xuất được")
+        log.info("Claude account signed out")
+        await account_changed()
+    return web.json_response({"ok": True})
+
+
 # ---------- usage ----------
 USAGE = {"at": 0, "data": None}
 USAGE_LOCK = asyncio.Lock()
@@ -1098,6 +1255,9 @@ def make_app():
     app.add_routes([
         web.get("/", index), web.post("/api/login", login), web.post("/api/logout", logout),
         web.get("/api/sessions", sessions), web.post("/api/new", once(new)), web.get("/api/dirs", dirs), web.get("/api/models", get_models),
+        web.get("/api/account", account), web.post("/api/account/login", account_login),
+        web.post("/api/account/code", account_code), web.post("/api/account/cancel", account_cancel),
+        web.post("/api/account/logout", account_logout),
         web.get("/api/usage", usage), web.get("/api/tokens", tokens),
         web.post("/api/upload", upload), web.get("/api/files/{fid}", get_file),
         web.get(s + "/stream", stream), web.get(s + "/export", export), web.post(s + "/send", once(send_msg)), web.post(s + "/interrupt", interrupt),

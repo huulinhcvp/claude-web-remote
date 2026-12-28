@@ -32,7 +32,7 @@ $('menu').onclick = () => nav(true, true);
 $('hide').onclick = () => { nav(false, true); $('menu').focus({ preventScroll: true }); };
 $('shade').onclick = () => nav(false);
 small.onchange = () => nav(small.matches ? false : store.get('nav', true));
-addEventListener('keydown', e => { if (e.key === 'Escape' && small.matches && !$('dlg').open && !$('usage').open) nav(false); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && small.matches && !$('dlg').open && !$('usage').open && !$('acct').open) nav(false); });
 let tx = null, ty = 0;
 $('app').addEventListener('touchstart', e => { tx = $('app').classList.contains('nav') && small.matches ? e.touches[0].clientX : null; ty = e.touches[0].clientY; }, { passive: true });
 $('app').addEventListener('touchend', e => { const t = e.changedTouches[0]; if (tx != null && tx - t.clientX > 60 && Math.abs(ty - t.clientY) < 50) nav(false); tx = null; }, { passive: true });
@@ -56,7 +56,7 @@ $('login').onsubmit = async e => {
   try { await api('login', { password: $('pw').value }); $('pw').value = ''; boot(); }
   catch (x) { $('loginErr').textContent = x.message; }
 };
-$('logout').onclick = async () => { try { await api('logout', {}); } catch (x) { return toast(x.message); } showLogin(); };
+$('logout').onclick = async () => { try { await api('logout', {}); } catch (x) { return toast(x.message); } $('acct').close(); showLogin(); };
 
 // ---------- session list ----------
 async function refresh() {
@@ -575,6 +575,73 @@ $('usageBtn').onclick = $('low').onclick = openUsage;
 $('uClose').onclick = () => $('usage').close();
 $('usage').onclick = e => { if (e.target === $('usage')) $('usage').close(); };
 
+// ---------- Claude account ----------
+let acct = null;
+async function loadAccount() {
+  try { acct = await api('account'); } catch { return; }
+  $('acctDot').hidden = acct.loggedIn;
+  $('acctBtn').title = acct.loggedIn ? 'Claude: ' + (acct.email || 'đã đăng nhập') : 'Claude chưa đăng nhập';
+}
+const line = (t, cls) => el('p', cls || 'why', t);
+function button(t, f, cls) { const b = el('button', cls, t); b.type = 'button'; b.onclick = f; return b; }
+function drawAccount() {
+  const b = $('aBody'), a = acct; b.replaceChildren(el('h3', '', 'Tài khoản Claude'));
+  if (!a) return b.append(line('Không đọc được trạng thái đăng nhập của Claude Code.'), button('Thử lại', openAccount));
+  if (a.login) return drawLogin(a.login);
+  if (a.loggedIn) {
+    b.append(line(a.email || 'Đã đăng nhập', 'who'), line([a.plan && 'Gói ' + a.plan, a.org].filter(Boolean).join(' · ') || 'Đăng nhập bằng ' + a.method));
+    b.append(line('Đây là phiên đăng nhập của Claude Code trên máy chủ, dùng chung với VS Code và terminal. Đổi hoặc đăng xuất ở đây thì những nơi đó cũng đổi theo.'));
+  } else b.append(line('Chưa đăng nhập', 'who'), line('Đăng nhập ở đây hoặc trong VS Code, terminal trên máy chủ đều được, vì tất cả dùng chung một phiên.'));
+  if (a.override) return b.append(line('Máy chủ đang đặt biến ' + a.override + ', biến này được ưu tiên hơn đăng nhập. Muốn đổi tài khoản ở đây thì gỡ biến đó rồi khởi động lại app.'));
+  const row = el('div', 'row'); b.append(row);
+  row.append(button(a.loggedIn ? 'Đổi tài khoản' : 'Đăng nhập Claude', startLogin, 'primary'));
+  if (a.loggedIn) row.append(button('Đăng xuất Claude', claudeLogout));
+}
+async function openAccount() {
+  if (!$('acct').open) $('acct').showModal();
+  $('aBody').replaceChildren(line('Đang tải…'));
+  acct = null; await loadAccount(); drawAccount();
+}
+const running = () => acct && acct.working ? acct.working + ' session đang chạy trên web' : '';
+async function startLogin(e) {
+  const b = e && e.currentTarget; if (b) { b.disabled = true; b.textContent = 'Đang lấy link…'; }
+  try { acct.login = await api('account/login', {}); } catch (x) { toast(x.message); }
+  drawAccount();
+}
+function drawLogin(l) {
+  const b = $('aBody'), one = el('div', 'step'), two = el('form', 'step'), row = el('div', 'row'), open = el('a', 'btn primary', 'Mở trang đăng nhập');
+  open.href = l.url; open.target = '_blank'; open.rel = 'noopener noreferrer';
+  const cp = copyBtn('Chép link', () => l.url); cp.className = 'cp'; row.append(open, cp);
+  one.append(el('b', '', '1. Đăng nhập trên trang của Claude'), line('Mở link ở đây, hoặc chép sang máy khác. Link dùng tài khoản claude.ai đang có trong trình duyệt đó; muốn tài khoản khác thì mở bằng cửa sổ ẩn danh.'), row);
+  const i = el('input'), lab = el('label', '', ''), msg = line('', 'err'), go = el('button', 'primary', 'Hoàn tất đăng nhập');
+  i.id = 'code'; lab.htmlFor = 'code'; lab.append(el('b', '', '2. Dán mã nhận được')); i.autocomplete = 'off'; i.autocapitalize = 'off'; i.spellcheck = false; i.required = true; i.placeholder = 'Mã dài, có dấu # ở giữa'; msg.setAttribute('role', 'alert');
+  two.append(lab, i, msg, go);
+  if (running()) two.append(line(running() + ' sẽ làm nốt bằng tài khoản cũ. Tin nhắn sau đó dùng tài khoản mới.'));
+  two.onsubmit = async e => {
+    e.preventDefault(); go.disabled = true; go.textContent = 'Đang kiểm tra…'; msg.textContent = '';
+    try {
+      await api('account/code', { id: l.id, code: i.value }); i.value = '';
+      await loadAccount(); drawAccount(); toast('Đã đăng nhập' + (acct && acct.email ? ': ' + acct.email : '')); loadModels(); loadUsage(true); refresh();
+    } catch (x) {
+      msg.textContent = x.message; go.disabled = false; go.textContent = 'Hoàn tất đăng nhập';
+      if (x.info && !x.info.again) { go.remove(); i.disabled = true; two.append(button('Lấy link mới', startLogin, 'primary')); }
+    }
+  };
+  b.append(one, two, button('Hủy, giữ như cũ', async () => { try { await api('account/cancel', {}); } catch {} openAccount(); }, 'quiet'));
+}
+async function claudeLogout() {
+  const b = $('aBody'), row = el('div', 'row'), more = [running() && running() + ' có thể bị lỗi giữa chừng.', acct.elsewhere && acct.elsewhere + ' session đang mở ở VS Code hoặc terminal cũng mất đăng nhập.'].filter(Boolean).join(' ');
+  row.append(button('Đăng xuất Claude', async e => {
+    e.currentTarget.disabled = true;
+    try { await api('account/logout', {}); toast('Đã đăng xuất Claude'); refresh(); } catch (x) { toast(x.message); }
+    use = { limits: [] }; $('mini').textContent = 'Hạn mức'; $('low').hidden = true; openAccount();
+  }, 'primary'), button('Hủy', drawAccount));
+  b.replaceChildren(el('h3', '', 'Đăng xuất Claude trên máy chủ?'), line('Claude sẽ không trả lời được ở web, VS Code và terminal cho tới khi có người đăng nhập lại. Lịch sử chat vẫn còn.'), ...(more ? [line(more, 'err')] : []), row);
+}
+$('acctBtn').onclick = openAccount;
+$('aClose').onclick = () => $('acct').close();
+$('acct').onclick = e => { if (e.target === $('acct')) $('acct').close(); };
+
 $('stop').onclick = () => api('sessions/' + sid + '/interrupt', {}).catch(x => toast(x.message));
 $('closeBtn').onclick = async () => {
   if (!await ask((live && (live.busy || live.tasks) ? 'Claude đang chạy, kết thúc sẽ dừng việc đang làm. ' : '') + 'Kết thúc tiến trình Claude của session này? Lịch sử vẫn còn, gửi tin mới là chạy tiếp. Nếu chỉ muốn rời đi, bạn cứ đóng trang.', [['Kết thúc', true, 'primary'], ['Hủy', null, 'quiet']])) return;
@@ -599,7 +666,7 @@ async function boot() {
     addEventListener('pageshow', e => { if (e.persisted) { away = 0; wake(); } }); addEventListener('online', () => { away = 0; wake(); }); }
   nav(small.matches ? !location.hash.slice(1) : store.get('nav', true));
   await loadModels();
-  route(); clearInterval(timer); timer = setInterval(() => { if (!document.hidden) { refresh(); if (Date.now() - usedAt > 150000) { usedAt = Date.now(); loadUsage(); } } }, 5000);
-  usedAt = Date.now(); loadUsage();
+  route(); clearInterval(timer); timer = setInterval(() => { if (!document.hidden) { refresh(); if (Date.now() - usedAt > 150000) { usedAt = Date.now(); loadUsage(); loadAccount(); } } }, 5000);
+  usedAt = Date.now(); loadUsage(); loadAccount();
 }
 boot();

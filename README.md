@@ -27,6 +27,7 @@ cat data/initial-password.txt      # mật khẩu lần đầu
 - **Quyền:** duyệt hoặc từ chối từng lệnh, trả lời câu hỏi của Claude, duyệt kế hoạch, dừng giữa chừng.
 - **Model và mức suy luận:** danh sách lấy từ chính Claude Code, đổi được giữa session.
 - **Ảnh và file:** tải lên, kéo thả, dán. Tối đa 20 file mỗi tin, 100 MB mỗi file.
+- **Tài khoản Claude:** dùng luôn phiên đăng nhập sẵn có của Claude Code (VS Code, terminal), hoặc đăng xuất và đăng nhập tài khoản khác ngay trên web bằng link và mã.
 - **Hạn mức:** phần trăm hạn mức phiên và tuần, giờ đặt lại, số token theo phiên, ngày, tuần, model.
 - **Sao chép:** câu hỏi, trả lời, cặp hỏi đáp, khối code, cả đoạn chat (hoặc tải `.md`).
 
@@ -41,6 +42,7 @@ trình duyệt ──HTTP + SSE──> server.py (aiohttp) ──claude-agent-sd
 - **File transcript là nguồn dữ liệu chính.** Tin nhắn đã hoàn tất luôn được đọc từ file `.jsonl` mà Claude Code ghi. Nhờ vậy session mở từ terminal hay IDE cũng xem trực tiếp được, và không cần cơ sở dữ liệu riêng.
 - **SDK chỉ lo phần sống:** chữ đang gõ dở, yêu cầu duyệt quyền, trạng thái bận. Trình duyệt nhận qua Server-Sent Events, gửi lệnh qua POST.
 - **Session đang mở ở nơi khác:** gửi tin sẽ được hỏi tạo bản sao hay chat chung, vì hai tiến trình cùng ghi một session có thể làm rẽ nhánh lịch sử.
+- **Một phiên đăng nhập chung:** app gọi `claude auth login/logout/status`, không tự giữ token hay ghi lại mã. Đổi tài khoản ở đây là đổi cho cả VS Code và terminal của user đó. Session web đang bận làm nốt bằng tài khoản cũ rồi mới chuyển.
 - **Giám sát:** `ctl.sh run` bật lại `server.py` nếu nó chết. Session để không 24 giờ thì tiến trình của nó được đóng; lịch sử vẫn còn.
 
 | File | Vai trò |
@@ -50,7 +52,7 @@ trình duyệt ──HTTP + SSE──> server.py (aiohttp) ──claude-agent-sd
 | `ctl.sh` | Bật, tắt, xem trạng thái, log, đổi mật khẩu |
 | `setup.sh` | Cài đặt trên server mới |
 | `update.sh` | Cập nhật khi mọi session đã rảnh, tự quay về bản cũ nếu lỗi |
-| `tests/smoke.sh` | Kiểm tra bằng một bản chạy riêng |
+| `tests/` | `smoke.sh` thử cả app bằng một bản chạy riêng; `account.py` thử đăng nhập, đăng xuất bằng CLI giả |
 | `deploy/` | Mẫu cho systemd, Caddy, nginx |
 | `data/` | Mật khẩu (đã băm), phiên đăng nhập, ghim, file tải lên, log. Không commit |
 

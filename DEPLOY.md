@@ -30,7 +30,9 @@ claude            # đăng nhập theo hướng dẫn trên màn hình, rồi th
 
 Bước đăng nhập cần người dùng tự làm. Agent không xin mã hay mật khẩu của họ.
 
-**Kiểm tra:** `claude auth status` in ra `"loggedIn": true`.
+Có thể bỏ qua đăng nhập ở đây và làm sau trên web: mở app, chọn **Tài khoản → Đăng nhập Claude**, mở link trên máy bất kỳ rồi dán mã nhận được.
+
+**Kiểm tra:** `claude auth status` in ra `"loggedIn": true`, trừ khi sẽ đăng nhập trên web.
 
 ## 2. Cài đặt
 
@@ -38,10 +40,11 @@ Bước đăng nhập cần người dùng tự làm. Agent không xin mã hay m
 cd ~/claude-web-remote
 ./setup.sh
 ./tests/smoke.sh          # không gửi prompt nào, không tốn hạn mức
-./tests/smoke.sh --chat   # gửi một prompt rất ngắn cho Haiku để thử trọn vòng
+.venv/bin/python tests/account.py   # đăng nhập, đăng xuất với CLI giả, không đụng tài khoản thật
+./tests/smoke.sh --chat   # cần đã đăng nhập; gửi một prompt rất ngắn cho Haiku để thử trọn vòng
 ```
 
-**Kiểm tra:** cả hai lần chạy test đều in `TẤT CẢ ĐẠT`. `--chat` để lại một session test có chữ "PONG" trong danh sách.
+**Kiểm tra:** mọi lần chạy test đều in `TẤT CẢ ĐẠT`. `--chat` để lại một session test có chữ "PONG" trong danh sách.
 
 ## 3. Chạy
 
@@ -130,7 +133,9 @@ Script đợi mọi session trên web rảnh (tối đa 6 giờ), thay `server.p
 
 | Hiện tượng | Nguyên nhân thường gặp |
 |---|---|
-| `setup.sh` báo chưa đăng nhập | Đăng nhập Claude Code bằng user khác. `claude auth status` phải đạt với đúng user chạy app |
+| Báo chưa đăng nhập dù đã đăng nhập | Đã đăng nhập bằng user khác. `claude auth status` phải đạt với đúng user chạy app |
+| Đổi tài khoản trên web nhưng VS Code hoặc terminal vẫn dùng tài khoản cũ | Tiến trình Claude ở đó mở từ trước. Tải lại cửa sổ VS Code hoặc mở lại `claude` |
+| Mục Tài khoản báo có biến môi trường được ưu tiên | Server đặt sẵn `ANTHROPIC_API_KEY` hoặc biến tương tự. Gỡ ra rồi khởi động lại app |
 | Danh sách session trống | App chạy bằng user khác, hoặc Claude Code dùng `CLAUDE_CONFIG_DIR` khác |
 | Trang mở được nhưng chữ không hiện dần, hoặc báo mất kết nối liên tục | Proxy đang buffer hoặc timeout ngắn. Xem bước 4B |
 | Không gửi được file lớn (413) | Giới hạn body của proxy |

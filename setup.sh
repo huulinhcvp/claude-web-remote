@@ -13,5 +13,5 @@ CLI=$(.venv/bin/python -c 'import server; print(server.CLI or "")') || fail "ser
 [ -n "$CLI" ] || fail "chưa có Claude Code. Cài: curl -fsSL https://claude.ai/install.sh | bash"
 "$CLI" --version >/dev/null 2>&1 || fail "không chạy được $CLI. Kiểm tra CW_CLAUDE trong config.env."
 echo "Claude Code: $CLI ($("$CLI" --version))"
-"$CLI" auth status >/dev/null 2>&1 || fail "Claude Code chưa đăng nhập. Chạy '$CLI' bằng chính user này rồi đăng nhập, sau đó chạy lại ./setup.sh"
+"$CLI" auth status >/dev/null 2>&1 || echo "LƯU Ý: Claude Code chưa đăng nhập. Đăng nhập sau trong web app (Tài khoản), hoặc chạy '$CLI' bằng chính user này."
 echo "Xong. Tiếp theo: ./tests/smoke.sh rồi ./ctl.sh start"
